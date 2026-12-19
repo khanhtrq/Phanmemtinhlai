@@ -1,0 +1,7 @@
+# Không đẩy dữ liệu tài khoản và hồ sơ khách hàng cá nhân lên GitHub
+accounts_data.xml
+customers_data.xml
+*.user
+*.suo
+*.log
+*.tmp
