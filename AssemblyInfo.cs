@@ -5,5 +5,5 @@ using System.Reflection;
 [assembly: AssemblyCompany("Khánh Trịnh")]
 [assembly: AssemblyProduct("Máy Tính Lãi Suất Vay")]
 [assembly: AssemblyCopyright("Bản quyền thuộc về Khánh Trịnh - 0919616090")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]

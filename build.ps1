@@ -27,11 +27,13 @@ Start-Sleep -Milliseconds 300
     "$dir\LoanModels.cs" `
     "$dir\AccountStore.cs" `
     "$dir\CustomerStore.cs" `
+    "$dir\LunarCalendarVi.cs" `
     "$dir\AdvisoryExporter.cs" `
     "$dir\ScheduleWindow.cs" `
     "$dir\BankingToolsWindow.cs" `
     "$dir\CustomerWindow.cs" `
     "$dir\PresentationWindow.cs" `
+    "$dir\LunarAlarmWindow.cs" `
     "$dir\LoginWindow.cs" `
     "$dir\AccountManagementWindow.cs" `
     "$dir\ContactWindow.cs" `

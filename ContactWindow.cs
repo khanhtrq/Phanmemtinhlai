@@ -74,7 +74,7 @@ namespace TinhLaiSuatVay
             });
             titleStack.Children.Add(new TextBlock
             {
-                Text = "Phiên bản 2.0 (Windows Portable)  •  © Bản quyền thuộc về Khánh Trịnh - 0919616090",
+                Text = "Phiên bản 2.1 (Windows Portable)  •  © Bản quyền thuộc về Khánh Trịnh - 0919616090",
                 FontSize = 11.5,
                 Foreground = new SolidColorBrush(Color.FromRgb(0xDB, 0xEA, 0xFE)),
                 Margin = new Thickness(0, 3, 0, 0),
@@ -212,7 +212,7 @@ namespace TinhLaiSuatVay
             root.Children.Add(sv);
 
             // 3. Footer
-            DockPanel footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
+            DockPanel footer = new DockPanel { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
             TextBlock copyFooter = new TextBlock
             {
                 Text = "© Bản quyền thuộc về Khánh Trịnh - 0919616090",

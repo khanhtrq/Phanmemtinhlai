@@ -213,6 +213,84 @@ namespace TinhLaiSuatVay
             if (staffOk == null || staffOk.Role != AccountRole.Staff || AccountStore.CountActiveAdmins(adb2) != 1)
                 return 17;
 
+            // Test 12: PrepaymentPolicy year-by-year penalty tiers & partial prepayment math
+            PrepaymentPolicy pol = new PrepaymentPolicy(); // 3 / 2 / 1 / 0.5 / 0
+            if (pol.GetPenaltyPercentForMonth(12) != 3.0m || pol.GetPenaltyPercentForMonth(13) != 2.0m ||
+                pol.GetPenaltyPercentForMonth(36) != 1.0m || pol.GetPenaltyPercentForMonth(48) != 0.5m ||
+                pol.GetPenaltyPercentForMonth(49) != 0.0m)
+                return 18;
+
+            // 120M, 12%/yr (1%/mo), 24m Reducing Balance -> Month 12 closing balance = 60M, rem interest = 3.9M
+            LoanResult r24 = LoanCalculator.Calculate(new LoanRequest
+            {
+                PrincipalVnd = 120000000m,
+                MainRateInput = 12m,
+                RateIsAnnual = true,
+                TermInput = 24m,
+                TermIsYears = false,
+                Method = LoanMethod.ReducingBalance
+            });
+            System.Collections.Generic.List<EarlySettlementResult> ySum = LoanCalculator.CalculateYearlySettlementSummary(r24, pol);
+            if (ySum.Count != 1 || ySum[0].LoanYear != 1 || Math.Round(ySum[0].PenaltyFee, 0) != 1800000m ||
+                Math.Round(ySum[0].NetSavings, 0) != 2100000m)
+                return 19;
+
+            // Partial prepayment 30M at Month 12 (Year 1 -> 3% penalty = 900k)
+            // Mode A (keep 12 remaining months): gross saved = 1.95M, net saved = 1.05M, next pay = 2.8M
+            PartialPrepaymentResult ppA = LoanCalculator.CalculatePartialPrepayment(r24, 12, 30000000m, pol, false);
+            if (!ppA.IsValid || Math.Round(ppA.PenaltyFee, 0) != 900000m ||
+                Math.Round(ppA.NetSavings, 0) != 1050000m || Math.Round(ppA.NewNextMonthPayment, 0) != 2800000m)
+                return 20;
+
+            // Mode B (shorten term, keep 5M/mo principal -> 6 months left, saves 6 months, net saved = 1.95M)
+            PartialPrepaymentResult ppB = LoanCalculator.CalculatePartialPrepayment(r24, 12, 30000000m, pol, true);
+            if (!ppB.IsValid || ppB.MonthsShortened != 6 || Math.Round(ppB.NetSavings, 0) != 1950000m)
+                return 21;
+
+            // Test 13: Exact Vietnamese Lunar Calendar (UTC+7) anchor dates (Tet Nguyen Dan 2025..2028)
+            LunarDateVi tet2025 = LunarCalendarVi.SolarToLunar(new DateTime(2025, 1, 29));
+            LunarDateVi tet2026 = LunarCalendarVi.SolarToLunar(new DateTime(2026, 2, 17));
+            LunarDateVi tet2027 = LunarCalendarVi.SolarToLunar(new DateTime(2027, 2, 6));
+            LunarDateVi tet2028 = LunarCalendarVi.SolarToLunar(new DateTime(2028, 1, 26));
+            if (tet2025.Day != 1 || tet2025.Month != 1 || tet2025.Year != 2025 ||
+                tet2026.Day != 1 || tet2026.Month != 1 || tet2026.Year != 2026 ||
+                tet2027.Day != 1 || tet2027.Month != 1 || tet2027.Year != 2027 ||
+                tet2028.Day != 1 || tet2028.Month != 1 || tet2028.Year != 2028)
+                return 22;
+
+            // Test 14: Upcoming 12 Lunar First Days (all must be Day == 1)
+            System.Collections.Generic.List<UpcomingLunarFirstItem> up12 =
+                LunarCalendarVi.GetUpcomingLunarFirstDays(new DateTime(2026, 12, 26), 12, 16000000m);
+            if (up12.Count != 12) return 23;
+            for (int i = 0; i < up12.Count; i++)
+                if (up12[i].LunarDate.Day != 1) return 24;
+
+            // Test 15: Lunar Alarm Trigger logic & .ics export
+            LunarAlarmDatabase ldb = new LunarAlarmDatabase
+            {
+                IsAlarmEnabled = true,
+                AlertOnDay1 = true,
+                RemindDaysBeforeDay1 = 1,
+                AlarmHour = 8,
+                AlarmMinute = 0
+            };
+            string alarmReason;
+            // On Mung 1 Tet 2027 (2027-02-06) -> MUST trigger!
+            if (!LunarAlarmStore.ShouldTriggerAlert(ldb, new DateTime(2027, 2, 6, 9, 0, 0), out alarmReason))
+                return 25;
+            // 1 day before Mung 1 Tet 2027 (2027-02-05) -> MUST trigger!
+            if (!LunarAlarmStore.ShouldTriggerAlert(ldb, new DateTime(2027, 2, 5, 9, 0, 0), out alarmReason))
+                return 26;
+            // Mid-month (2027-02-20 = 15/1 AL) -> MUST NOT trigger!
+            if (LunarAlarmStore.ShouldTriggerAlert(ldb, new DateTime(2027, 2, 20, 9, 0, 0), out alarmReason))
+                return 27;
+
+            string tmpIcs = Path.Combine(Path.GetTempPath(), "test_lunar_bvp.ics");
+            LunarAlarmStore.ExportIcsCalendar(tmpIcs, ldb, up12, "Trinh Khanh");
+            if (!File.Exists(tmpIcs) || !File.ReadAllText(tmpIcs).Contains("BEGIN:VALARM"))
+                return 28;
+            File.Delete(tmpIcs);
+
             return 0;
         }
     }

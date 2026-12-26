@@ -16,6 +16,7 @@ namespace TinhLaiSuatVay
         public string LoanPurpose { get; set; }
         public decimal UpfrontFeeVnd { get; set; }
         public string Notes { get; set; }
+        public PrepaymentPolicy PrepaymentPolicy { get; set; }
     }
 
     public static class AdvisoryExporter
@@ -82,6 +83,10 @@ namespace TinhLaiSuatVay
             {
                 sb.AppendLine("▸ Phí hồ sơ / Bảo hiểm: " + LoanCalculator.FormatVndWithUnit(meta.UpfrontFeeVnd));
                 sb.AppendLine("▸ Tổng chi phí thực tế: " + LoanCalculator.FormatVndWithUnit(res.TotalPayment + meta.UpfrontFeeVnd));
+            }
+            if (meta != null && meta.PrepaymentPolicy != null)
+            {
+                sb.AppendLine("▸ Phí trả nợ trước hạn: " + meta.PrepaymentPolicy.BuildSummaryLine());
             }
 
             if (meta != null && (!string.IsNullOrWhiteSpace(meta.OfficerName) || !string.IsNullOrWhiteSpace(meta.OfficerPhone)))
@@ -178,6 +183,49 @@ namespace TinhLaiSuatVay
                     LoanCalculator.FormatVndWithUnit(upfrontFee),
                     LoanCalculator.FormatVndWithUnit(res.TotalPayment + upfrontFee))
                 : "";
+
+            string penaltySection = "";
+            if (meta != null && meta.PrepaymentPolicy != null)
+            {
+                System.Collections.Generic.List<EarlySettlementResult> yRows = LoanCalculator.CalculateYearlySettlementSummary(res, meta.PrepaymentPolicy);
+                StringBuilder pRowsHtml = new StringBuilder();
+                for (int i = 0; i < yRows.Count; i++)
+                {
+                    EarlySettlementResult yr = yRows[i];
+                    pRowsHtml.AppendFormat(
+                        "<tr><td>{0}</td><td>{1}</td><td class=\"r interest\">{2}</td><td class=\"r\">{3}</td><td class=\"r interest\">{4}</td><td class=\"r total\">{5}</td><td class=\"r\">{6}</td></tr>\n",
+                        HtmlEncode(yr.YearLabel),
+                        yr.DateText,
+                        HtmlEncode(yr.PenaltyRateText),
+                        yr.RemainingText,
+                        yr.PenaltyFeeText,
+                        yr.TotalPayoffText,
+                        HtmlEncode(yr.NetSavingsText));
+                }
+                if (yRows.Count > 0)
+                {
+                    penaltySection = @"
+  <h3 style=""font-size:13.5px; color:#0067c0; margin:18px 0 6px; text-transform:uppercase;"">Biểu phí phạt & Dự kiến tất toán trước hạn theo từng năm</h3>
+  <div style=""font-size:12px; color:#475569; margin-bottom:8px;"">Quy định phí phạt áp dụng: <strong>" + HtmlEncode(meta.PrepaymentPolicy.BuildSummaryLine()) + @"</strong>" +
+  (meta.PrepaymentPolicy.MinPenaltyFeeVnd > 0m ? (" (Phí tối thiểu: " + LoanCalculator.FormatVndWithUnit(meta.PrepaymentPolicy.MinPenaltyFeeVnd) + ")") : "") + @"</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Mốc năm</th>
+        <th>Ngày dự kiến</th>
+        <th>% Phạt</th>
+        <th>Dư nợ gốc còn lại</th>
+        <th>Tiền phạt trả trước</th>
+        <th>Tổng cần nộp tất toán</th>
+        <th>Lãi tiết kiệm ròng</th>
+      </tr>
+    </thead>
+    <tbody>
+      " + pRowsHtml.ToString() + @"
+    </tbody>
+  </table>";
+                }
+            }
 
             string html = @"<!DOCTYPE html>
 <html lang=""vi"">
@@ -283,6 +331,7 @@ namespace TinhLaiSuatVay
     <span><span class=""dot p""></span>(ƯĐ): Giai đoạn lãi suất ưu đãi</span>
     <span><span class=""dot g""></span>(ÂH): Giai đoạn ân hạn nợ gốc (chỉ trả lãi)</span>
   </div>
+  " + penaltySection + @"
 
   <div class=""footer"">
     <div><em>Lưu ý: Bảng tính mang tính chất dự kiến tham khảo tại thời điểm tư vấn. Số tiền thực tế có thể chênh lệch nhỏ theo ngày giải ngân và lãi suất thả nổi từng thời kỳ của ngân hàng.</em></div>

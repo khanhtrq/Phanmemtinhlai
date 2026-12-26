@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Threading;
 
 namespace TinhLaiSuatVay
 {
@@ -35,12 +37,19 @@ namespace TinhLaiSuatVay
         private readonly UserAccount _currentUser;
         private readonly CustomerDatabase _customerDb;
         private CustomerProfile _activeCustomer;
+        private readonly PrepaymentPolicy _prepaymentPolicy = new PrepaymentPolicy();
+        private readonly LunarAlarmDatabase _lunarDb;
+        private DispatcherTimer _lunarTimer;
+        private bool _alarmPopupShowing = false;
         private readonly AdvisoryMetadata _sharedMeta = new AdvisoryMetadata();
 
         public bool RequestedLogout { get; private set; }
 
         // UI Elements
         private TextBlock _txtLoggedUser;
+        private Border _lunarBar;
+        private TextBlock _txtLunarStatus;
+        private Button _btnLunarAlarm;
         private Border _customerStrip;
         private TextBlock _txtCustomerNameBar;
         private TextBlock _txtCustomerSubBar;
@@ -82,13 +91,14 @@ namespace TinhLaiSuatVay
             _accountDb = accountDb ?? AccountStore.Load();
             _currentUser = currentUser;
             _customerDb = CustomerStore.Load();
+            _lunarDb = LunarAlarmStore.Load();
             SyncSharedMetadata();
 
             Title = "Máy tính lãi suất vay — Bản Chuyên viên Ngân hàng";
-            Width = 456;
-            Height = 838;
-            MinWidth = 420;
-            MinHeight = 740;
+            Width = 486;
+            Height = 868;
+            MinWidth = 456;
+            MinHeight = 765;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF3, 0xF3));
             FontFamily = new FontFamily("Segoe UI");
@@ -99,11 +109,14 @@ namespace TinhLaiSuatVay
             PreviewKeyDown += OnWindowKeyDown;
 
             UpdateAccountBar();
+            UpdateLunarBar();
             UpdateCustomerStrip();
             UpdateMethodButtons();
             UpdateFieldSelection(InputField.Principal, false);
             UpdateBankingDrawerVisuals();
             Recalculate();
+
+            SetupLunarAlarmTimer();
         }
 
         private void BuildUi()
@@ -118,8 +131,9 @@ namespace TinhLaiSuatVay
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 5: 3 Main input rows
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 6: Collapsible banking drawer
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 7: Keypad
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 8: Status bar
-            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 9: Copyright & Contact bar
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 8: Lunar Alarm strip
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 9: Status bar
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 10: Copyright & Contact bar
 
             // 0. Header bar with compact banking toolbar
             DockPanel header = new DockPanel { Margin = new Thickness(2, 0, 2, 7) };
@@ -171,6 +185,11 @@ namespace TinhLaiSuatVay
             _btnCompareTop.ToolTip = "So sánh song song Phương án A (đã lưu) và Phương án B (hiện tại)";
             _btnCompareTop.Click += delegate { OpenBankingTools(2); };
 
+            Button btnPrepay = CreateSmallPillButton("Trả trước", Color.FromRgb(0xFE, 0xF3, 0xC7), Color.FromRgb(0xB4, 0x53, 0x09));
+            btnPrepay.Margin = new Thickness(0, 0, 4, 0);
+            btnPrepay.ToolTip = "Biểu phí phạt trả nợ trước hạn theo từng năm & mô phỏng trả trước một phần / tất toán";
+            btnPrepay.Click += delegate { OpenBankingTools(3); };
+
             Button btnTopSchedule = CreateSmallPillButton("Lịch trả", Color.FromRgb(0xE8, 0xF1, 0xFB), Color.FromRgb(0x00, 0x5A, 0x9E));
             btnTopSchedule.ToolTip = "Xem lịch trả nợ chi tiết, mô phỏng tất toán sớm & in Phiếu tư vấn";
             btnTopSchedule.Click += delegate { OpenSchedule(); };
@@ -178,6 +197,7 @@ namespace TinhLaiSuatVay
             topTools.Children.Add(btnDti);
             topTools.Children.Add(btnReverse);
             topTools.Children.Add(_btnCompareTop);
+            topTools.Children.Add(btnPrepay);
             topTools.Children.Add(btnTopSchedule);
             DockPanel.SetDock(topTools, Dock.Right);
             header.Children.Add(topTools);
@@ -592,20 +612,53 @@ namespace TinhLaiSuatVay
             Grid.SetRow(keypad, 7);
             root.Children.Add(keypad);
 
-            // 8. Status hint
+            // 8. Lunar Repayment Alarm Status Strip
+            _lunarBar = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xFB, 0xEB)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0xFD, 0xE6, 0x8A)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 4, 6, 4),
+                Margin = new Thickness(0, 5, 0, 0)
+            };
+            DockPanel lunarDock = new DockPanel { LastChildFill = false };
+            _txtLunarStatus = new TextBlock
+            {
+                Text = "Âm lịch: ...",
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(_txtLunarStatus, Dock.Left);
+            lunarDock.Children.Add(_txtLunarStatus);
+
+            _btnLunarAlarm = CreateSmallPillButton("Báo động ÂL", Color.FromRgb(0xEA, 0x58, 0x0C), Colors.White);
+            _btnLunarAlarm.FontSize = 10.6;
+            _btnLunarAlarm.Padding = new Thickness(9, 2.5, 9, 2.5);
+            _btnLunarAlarm.ToolTip = "Cài đặt báo động trả nợ đầu tháng Âm lịch (Mùng 1–3 ÂL), xem 12 kỳ sắp tới & xuất lịch .ics";
+            _btnLunarAlarm.Click += delegate { OpenLunarAlarmWindow(); };
+            DockPanel.SetDock(_btnLunarAlarm, Dock.Right);
+            lunarDock.Children.Add(_btnLunarAlarm);
+            _lunarBar.Child = lunarDock;
+            Grid.SetRow(_lunarBar, 8);
+            root.Children.Add(_lunarBar);
+
+            // 9. Status hint
             _txtStatus = new TextBlock
             {
                 Text = "Bấm ô cần nhập rồi dùng bàn phím số • Bấm đơn vị để đổi VNĐ/Triệu, %/năm, Tháng/Năm",
-                FontSize = 10.5,
+                FontSize = 10.3,
                 Foreground = new SolidColorBrush(Color.FromRgb(0x6B, 0x72, 0x80)),
                 HorizontalAlignment = HorizontalAlignment.Center,
-                Margin = new Thickness(0, 5, 0, 5),
+                Margin = new Thickness(0, 4, 0, 4),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
-            Grid.SetRow(_txtStatus, 8);
+            Grid.SetRow(_txtStatus, 9);
             root.Children.Add(_txtStatus);
 
-            // 9. Copyright & Contact Footer Bar
+            // 10. Copyright & Contact Footer Bar
             Border copyBar = new Border
             {
                 Background = new SolidColorBrush(Color.FromRgb(0xEA, 0xEE, 0xF4)),
@@ -614,7 +667,7 @@ namespace TinhLaiSuatVay
                 CornerRadius = new CornerRadius(7),
                 Padding = new Thickness(9, 4, 6, 4)
             };
-            DockPanel copyDock = new DockPanel();
+            DockPanel copyDock = new DockPanel { LastChildFill = false };
             TextBlock lblCopy = new TextBlock
             {
                 Text = "© Bản quyền thuộc về Khánh Trịnh - 0919616090",
@@ -635,7 +688,7 @@ namespace TinhLaiSuatVay
             copyDock.Children.Add(btnContact);
 
             copyBar.Child = copyDock;
-            Grid.SetRow(copyBar, 9);
+            Grid.SetRow(copyBar, 10);
             root.Children.Add(copyBar);
 
             Content = root;
@@ -946,13 +999,13 @@ namespace TinhLaiSuatVay
             _bankingDrawer.Visibility = _bankingDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
             if (_bankingDrawerOpen)
             {
-                if (Height < 920) Height = 920;
+                if (Height < 950) Height = 950;
             }
             else
             {
                 if (_activeField == InputField.PromoRate || _activeField == InputField.PromoMonths || _activeField == InputField.GraceMonths)
                     UpdateFieldSelection(InputField.Principal, false);
-                if (Height > 838) Height = 838;
+                if (Height > 868) Height = 868;
             }
             UpdateBankingDrawerVisuals();
         }
@@ -1428,7 +1481,8 @@ namespace TinhLaiSuatVay
                 MessageBox.Show(this, "Vui lòng nhập đầy đủ số tiền vay và thời gian vay hợp lệ trước khi xem lịch trả nợ.", "Thông báo", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
-            ScheduleWindow win = new ScheduleWindow(_lastResult, _sharedMeta);
+            SyncSharedMetadata();
+            ScheduleWindow win = new ScheduleWindow(_lastResult, _sharedMeta, _prepaymentPolicy);
             win.Owner = this;
             win.ShowDialog();
         }
@@ -1440,20 +1494,116 @@ namespace TinhLaiSuatVay
             win.ShowDialog();
         }
 
+        private void SetupLunarAlarmTimer()
+        {
+            _lunarTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
+            _lunarTimer.Tick += delegate
+            {
+                UpdateLunarBar();
+                CheckAndShowLunarAlert();
+            };
+            Loaded += delegate
+            {
+                _lunarTimer.Start();
+                CheckAndShowLunarAlert();
+            };
+            Closed += delegate
+            {
+                if (_lunarTimer != null) _lunarTimer.Stop();
+            };
+        }
+
+        private void UpdateLunarBar()
+        {
+            if (_txtLunarStatus == null) return;
+            LunarDateVi todayLunar = LunarCalendarVi.SolarToLunar(DateTime.Today);
+            DateTime nextSolar;
+            LunarDateVi nextLunar;
+            int daysLeft = LunarCalendarVi.DaysUntilNextLunarFirst(DateTime.Today, out nextSolar, out nextLunar);
+
+            string reason;
+            bool alertActive = LunarAlarmStore.ShouldTriggerAlert(_lunarDb, DateTime.Now, out reason);
+
+            if (alertActive)
+            {
+                _lunarBar.Background = new SolidColorBrush(Color.FromRgb(0xFE, 0xE2, 0xE2));
+                _lunarBar.BorderBrush = new SolidColorBrush(Color.FromRgb(0xFC, 0xA5, 0xA5));
+                _txtLunarStatus.Foreground = new SolidColorBrush(Color.FromRgb(0xB9, 0x1C, 0x1C));
+                _btnLunarAlarm.Background = new SolidColorBrush(Color.FromRgb(0xDC, 0x26, 0x26));
+                _txtLunarStatus.Text = string.Format("BÁO ĐỘNG: {0} ({1})", todayLunar.ShortText, daysLeft == 0 ? "Mùng 1 ÂL!" : ("còn " + daysLeft + " ngày tới Mùng 1"));
+            }
+            else
+            {
+                _lunarBar.Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xFB, 0xEB));
+                _lunarBar.BorderBrush = new SolidColorBrush(Color.FromRgb(0xFD, 0xE6, 0x8A));
+                _txtLunarStatus.Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E));
+                _btnLunarAlarm.Background = new SolidColorBrush(_lunarDb.IsAlarmEnabled ? Color.FromRgb(0xEA, 0x58, 0x0C) : Color.FromRgb(0x64, 0x74, 0x8B));
+                _txtLunarStatus.Text = string.Format("ÂL: {0} • Còn {1} ngày tới Mùng 1 ({2:dd/MM})",
+                    todayLunar.ShortText, daysLeft, nextSolar);
+            }
+        }
+
+        private void CheckAndShowLunarAlert()
+        {
+            if (_alarmPopupShowing) return;
+            string reason;
+            if (!LunarAlarmStore.IsDueNowForPopup(_lunarDb, DateTime.Now, out reason))
+                return;
+
+            _alarmPopupShowing = true;
+            try
+            {
+                List<RepaymentReminderItem> visible = new List<RepaymentReminderItem>();
+                for (int i = 0; i < _lunarDb.Reminders.Count; i++)
+                {
+                    RepaymentReminderItem r = _lunarDb.Reminders[i];
+                    if (!r.IsEnabled) continue;
+                    if (_currentUser == null || _currentUser.Role == AccountRole.Admin ||
+                        string.IsNullOrWhiteSpace(r.OwnerUsername) ||
+                        string.Equals(r.OwnerUsername, _currentUser.Username, StringComparison.OrdinalIgnoreCase))
+                    {
+                        visible.Add(r);
+                    }
+                }
+
+                LunarAlertPopupWindow popup = new LunarAlertPopupWindow(_lunarDb, visible, reason, false);
+                popup.Owner = this;
+                popup.ShowDialog();
+                if (popup.RequestedOpenSettings)
+                    OpenLunarAlarmWindow();
+            }
+            finally
+            {
+                _alarmPopupShowing = false;
+                UpdateLunarBar();
+            }
+        }
+
+        private void OpenLunarAlarmWindow()
+        {
+            LunarAlarmWindow win = new LunarAlarmWindow(_lunarDb, _currentUser, _activeCustomer, _lastResult);
+            win.Owner = this;
+            win.ShowDialog();
+            UpdateLunarBar();
+        }
+
         private void OpenBankingTools(int tabIndex)
         {
             BankingToolsWindow win = new BankingToolsWindow(
                 _lastResult,
                 _savedScenarioA,
                 _activeCustomer,
+                _prepaymentPolicy,
                 tabIndex,
                 ApplyReverseCalculation);
             win.Owner = this;
             win.ShowDialog();
+            SyncSharedMetadata();
         }
 
         private void SyncSharedMetadata()
         {
+            _sharedMeta.PrepaymentPolicy = _prepaymentPolicy;
             if (_currentUser != null)
             {
                 _sharedMeta.BankName = !string.IsNullOrWhiteSpace(_currentUser.BankBranch)

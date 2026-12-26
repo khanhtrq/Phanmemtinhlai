@@ -15,10 +15,13 @@ namespace TinhLaiSuatVay
     {
         private readonly LoanResult _result;
         private readonly AdvisoryMetadata _meta;
+        private readonly PrepaymentPolicy _policy;
+        private bool _suppressAutoTier = false;
 
         private DataGrid _dg;
         private TextBox _txtSettleMonth;
         private TextBox _txtPenaltyPct;
+        private TextBlock _lblSettleYearTier;
         private TextBlock _lblSettleRemPrincipal;
         private TextBlock _lblSettlePenalty;
         private TextBlock _lblSettlePayoff;
@@ -30,10 +33,11 @@ namespace TinhLaiSuatVay
         private TextBox _txtOfficerPhone;
         private TextBox _txtUpfrontFee;
 
-        public ScheduleWindow(LoanResult result, AdvisoryMetadata sharedMeta)
+        public ScheduleWindow(LoanResult result, AdvisoryMetadata sharedMeta, PrepaymentPolicy policy)
         {
             _result = result;
             _meta = sharedMeta ?? new AdvisoryMetadata();
+            _policy = policy ?? new PrepaymentPolicy();
 
             Title = "Lịch trả nợ chi tiết & Tất toán trước hạn";
             Width = 960;
@@ -201,7 +205,7 @@ namespace TinhLaiSuatVay
             DockPanel esTop = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
             TextBlock esTitle = new TextBlock
             {
-                Text = "Mô phỏng tất toán trước hạn (bấm vào bất kỳ kỳ nào ở bảng trên hoặc nhập kỳ):",
+                Text = "Mô phỏng tất toán trước hạn (tự áp dụng biểu phí theo từng năm vay):",
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Foreground = new SolidColorBrush(Color.FromRgb(0x92, 0x40, 0x0E)),
@@ -211,8 +215,20 @@ namespace TinhLaiSuatVay
             esTop.Children.Add(esTitle);
 
             StackPanel esInputs = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            _lblSettleYearTier = new TextBlock
+            {
+                Text = "",
+                FontSize = 11.2,
+                FontWeight = FontWeights.Bold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x00, 0x5A, 0x9E)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            esInputs.Children.Add(_lblSettleYearTier);
+
             esInputs.Children.Add(new TextBlock { Text = "Tại kỳ:", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) });
             int defaultSettle = Math.Max(1, Math.Min(_result.TotalMonths - 1, _result.TotalMonths / 2));
+            decimal defaultPct = _policy.GetPenaltyPercentForMonth(defaultSettle);
             _txtSettleMonth = new TextBox
             {
                 Text = defaultSettle.ToString(CultureInfo.InvariantCulture),
@@ -222,13 +238,13 @@ namespace TinhLaiSuatVay
                 TextAlignment = TextAlignment.Center,
                 FontWeight = FontWeights.SemiBold
             };
-            _txtSettleMonth.TextChanged += delegate { UpdateEarlySettlement(); };
+            _txtSettleMonth.TextChanged += delegate { OnSettleMonthChanged(); };
             esInputs.Children.Add(_txtSettleMonth);
 
             esInputs.Children.Add(new TextBlock { Text = "Phí phạt (%):", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 4, 0) });
             _txtPenaltyPct = new TextBox
             {
-                Text = "2",
+                Text = defaultPct.ToString("0.##", CultureInfo.InvariantCulture),
                 Width = 44,
                 Height = 25,
                 Padding = new Thickness(4, 2, 4, 2),
@@ -377,9 +393,22 @@ namespace TinhLaiSuatVay
             _meta.UpfrontFeeVnd = decimal.TryParse(rawFee, NumberStyles.Number, CultureInfo.InvariantCulture, out fee) && fee > 0 ? fee : 0m;
         }
 
+        private void OnSettleMonthChanged()
+        {
+            int month;
+            if (int.TryParse((_txtSettleMonth.Text ?? "").Trim(), out month) && month >= 1 && month < _result.TotalMonths)
+            {
+                decimal tierPct = _policy.GetPenaltyPercentForMonth(month);
+                _suppressAutoTier = true;
+                _txtPenaltyPct.Text = tierPct.ToString("0.##", CultureInfo.InvariantCulture);
+                _suppressAutoTier = false;
+            }
+            UpdateEarlySettlement();
+        }
+
         private void UpdateEarlySettlement()
         {
-            if (_lblSettleRemPrincipal == null) return;
+            if (_lblSettleRemPrincipal == null || _suppressAutoTier) return;
 
             int month;
             decimal pct;
@@ -387,6 +416,7 @@ namespace TinhLaiSuatVay
             if (!int.TryParse((_txtSettleMonth.Text ?? "").Trim(), out month) ||
                 !decimal.TryParse(rawPct, NumberStyles.Number, CultureInfo.InvariantCulture, out pct))
             {
+                if (_lblSettleYearTier != null) _lblSettleYearTier.Text = "";
                 _lblSettleRemPrincipal.Text = "—";
                 _lblSettlePenalty.Text = "—";
                 _lblSettlePayoff.Text = "Nhập kỳ & phí hợp lệ";
@@ -394,7 +424,13 @@ namespace TinhLaiSuatVay
                 return;
             }
 
-            EarlySettlementResult es = LoanCalculator.CalculateEarlySettlement(_result, month, pct);
+            if (_lblSettleYearTier != null)
+            {
+                int yr = PrepaymentPolicy.GetLoanYear(month);
+                _lblSettleYearTier.Text = string.Format("[Năm {0}]", yr);
+            }
+
+            EarlySettlementResult es = LoanCalculator.CalculateEarlySettlement(_result, month, pct, _policy.MinPenaltyFeeVnd);
             if (!es.IsValid)
             {
                 _lblSettleRemPrincipal.Text = "—";
